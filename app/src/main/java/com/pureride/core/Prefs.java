@@ -1,97 +1,47 @@
 package com.pureride.core;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 
-import com.pureride.core.AppDefs;
-
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
+import de.robv.android.xposed.XSharedPreferences;
+
 /**
- * 配置存储（纯文本 key=value）。
+ * 配置存储。
  *
- * 为什么不用 SharedPreferences：
- * 目标进程（被 hook 的应用）要读模块配置，跨包需要 MODE_WORLD_READABLE，
- * 而 Android N+ 会直接抛 SecurityException，导致模块加载即崩。
- * 所以统一写到公共路径，双方按绝对路径直读。
+ * 三条通道，按可靠性排序：
+ *  1. 目标进程本地缓存（被修改的应用自己存一份，重启也还在）—— 见 ConfigBridge；
+ *  2. 模块主动推送：UI 保存时向两个目标应用发一条显式广播，携带完整配置；
+ *  3. XSharedPreferences：LSPosed 的跨进程 pref 读取，作为最后兜底。
+ *
+ * 关键约定：读不到配置时不再假装"默认值就是用户的设置"。
+ * {@link #isKnown()} 为 false 时，调用方（底栏精简）应当什么都不做，
+ * 让应用保持它自己的样子 —— 而不是按默认值把栏目藏掉一半。
  */
 public final class Prefs {
 
-    /**
-     * 配置文件路径。
-     *
-     * 放在 /sdcard/Android/data/com.pureride/files/ 下：
-     *  - 模块 UI 通过 getExternalFilesDir 写入（分区存储下这是唯一合法写入口）
-     *  - 目标进程（被 hook 的应用）按绝对路径直读，不需要运行时权限
-     * 之所以不用 App 私有目录，是因为目标进程读不到。
-     */
-    public static final String CONFIG_PATH =
-            "/sdcard/Android/data/com.pureride/files/pureride.conf";
-    public static final String REPORT_PATH =
-            "/sdcard/Android/data/com.pureride/files/pureride_report.txt";
+    /** SharedPreferences 文件名（UI 写、目标进程读，两端同名）。 */
+    public static final String PREFS_NAME = "pureride_prefs";
 
-    /** UI 侧拿到真实可写路径（兼容不同厂商的外部存储挂载点）。 */
-    public static String configPathFor(Context ctx) {
-        java.io.File dir = ctx.getExternalFilesDir(null);
-        if (dir == null) {
-            return CONFIG_PATH;
-        }
-        return new java.io.File(dir, "pureride.conf").getAbsolutePath();
-    }
+    /** 目标进程本地缓存的 pref 名。 */
+    public static final String LOCAL_NAME = "pureride_gate";
 
-    public static String reportPathFor(Context ctx) {
-        java.io.File dir = ctx.getExternalFilesDir(null);
-        if (dir == null) {
-            return REPORT_PATH;
-        }
-        return new java.io.File(dir, "pureride_report.txt").getAbsolutePath();
-    }
+    /** 目标进程本地缓存里存整份配置的键。 */
+    public static final String LOCAL_KEY = "cfg";
 
-    /** 兜底：UI 侧无法用外部目录时退到私有目录（此时目标进程读不到，仅保证 UI 不崩）。 */
-    public static String fallbackConfigPath(Context ctx) {
-        return new java.io.File(ctx.getFilesDir(), "pureride.conf").getAbsolutePath();
-    }
+    /** 推送 / 拉取配置用的广播。 */
+    public static final String ACTION_GET = "com.pureride.GET";
+    public static final String ACTION_PUSH = "com.pureride.PUSH";
+    public static final String EXTRA_CFG = "cfg";
 
-    /** 把 UI 写好的配置同步一份到目标进程可读的位置（用 root/Shell 不可用时的最后手段）。 */
-    public static boolean mirrorForTarget(Context ctx) {
-        try {
-            java.io.File src = new java.io.File(configPathFor(ctx));
-            if (!src.exists()) {
-                return false;
-            }
-            java.io.File dst = new java.io.File(CONFIG_PATH);
-            if (src.getAbsolutePath().equals(dst.getAbsolutePath())) {
-                return true;
-            }
-            java.io.File p = dst.getParentFile();
-            if (p != null && !p.exists()) {
-                p.mkdirs();
-            }
-            java.io.FileInputStream in = new java.io.FileInputStream(src);
-            java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            in.close();
-            out.close();
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** 模块版本，用于激活标记与界面展示。 */
-    public static final String VERSION = "1.0";
-    /** 模块编译时对应的 Xposed API 版本。 */
-    public static final int API_VERSION = 102;
+    /** 模块包名（推送目标）。 */
+    public static final String MODULE_PKG = "com.pureride";
 
     private Prefs() {
     }
@@ -113,183 +63,227 @@ public final class Prefs {
     public static final String KEY_NIU_ADS = "niu_ads";
     public static final String KEY_NIU_DIALOG = "niu_dialog";
 
-    // 九号默认保留的 tab
-    public static final String DEFAULT_NINEBOT_TABS = "device,mine";
-    // 小牛默认保留的 tab
-    public static final String DEFAULT_NIU_TABS = "state,my_info";
+    /** 模块版本，用于激活标记与界面展示。 */
+    public static final String VERSION = "1.5";
 
-    // ------------------------------------------------------------ 读写
+    /** 模块编译时对应的 Xposed API 版本。 */
+    public static final int API_VERSION = 102;
 
-    public static Map<String, String> load(String absPath) {
-        Map<String, String> out = new HashMap<>();
-        if (absPath == null) {
-            return out;
+    /** 调试：保存失败的异常记下来。 */
+    public static volatile String lastError = "";
+
+    /** 最近一次保存 / 推送的结果。 */
+    public static volatile String lastSave = "";
+
+    // ------------------------------------------------------------ 编解码
+
+    public static String encode(Map<String, String> m) {
+        StringBuilder sb = new StringBuilder();
+        if (m == null) {
+            return "";
         }
-        File f = new File(absPath);
-        if (!f.exists()) {
-            return out;
-        }
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            String line;
-            while ((line = r.readLine()) != null) {
-                int i = line.indexOf('=');
-                if (i <= 0) {
-                    continue;
-                }
-                out.put(line.substring(0, i), line.substring(i + 1));
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            String k = e.getKey();
+            if (k == null) {
+                continue;
             }
-        } catch (Throwable ignored) {
-        } finally {
-            close(r);
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(enc(k)).append('=').append(enc(e.getValue() == null ? "" : e.getValue()));
         }
-        return out;
+        return sb.toString();
     }
 
+    public static Map<String, String> decode(String s) {
+        Map<String, String> m = new LinkedHashMap<>();
+        if (s == null || s.length() == 0) {
+            return m;
+        }
+        for (String line : s.split("\n")) {
+            int i = line.indexOf('=');
+            if (i <= 0) {
+                continue;
+            }
+            m.put(dec(line.substring(0, i)), dec(line.substring(i + 1)));
+        }
+        return m;
+    }
+
+    private static String enc(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8");
+        } catch (Throwable t) {
+            return s;
+        }
+    }
+
+    private static String dec(String s) {
+        try {
+            return URLDecoder.decode(s, "UTF-8");
+        } catch (Throwable t) {
+            return s;
+        }
+    }
+
+    // ------------------------------------------------------------ 推送
+
     /**
-     * hook 侧配置入口。
-     * 读不到文件时直接回退到内置默认值 —— 保证即使 UI 没能把配置写到公共路径，
-     * 模块依然按默认策略工作，不会出现「装了但完全没效果」。
+     * 把配置推给被修改的应用（显式广播，只有它们收得到）。
      */
+    public static void push(Context ctx, Map<String, String> values) {
+        if (ctx == null || values == null || values.isEmpty()) {
+            return;
+        }
+        String payload = encode(values);
+        StringBuilder r = new StringBuilder();
+        for (AppDefs.AppDef app : AppDefs.APPS) {
+            try {
+                Intent i = new Intent(ACTION_PUSH);
+                i.setPackage(app.pkg);
+                i.putExtra(EXTRA_CFG, payload);
+                ctx.sendBroadcast(i);
+                r.append(app.pkg).append(" ok; ");
+            } catch (Throwable t) {
+                r.append(app.pkg).append(" fail:").append(t.getClass().getSimpleName()).append("; ");
+            }
+        }
+        lastSave = r.toString();
+    }
+
+    // ------------------------------------------------------------ UI 进程（写）
+
+    public static Map<String, String> loadFor(Context ctx) {
+        Map<String, String> m = new HashMap<>();
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            Map<String, ?> all = sp.getAll();
+            for (Map.Entry<String, ?> e : all.entrySet()) {
+                Object v = e.getValue();
+                if (v != null) {
+                    m.put(e.getKey(), String.valueOf(v));
+                }
+            }
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+        if (m.isEmpty()) {
+            m = new HashMap<>(AppDefs.defaultConfig());
+        }
+        return m;
+    }
+
+    public static boolean saveFor(Context ctx, Map<String, String> values) {
+        if (values == null || values.isEmpty()) {
+            return false;
+        }
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences.Editor ed = sp.edit();
+            ed.clear();
+            for (Map.Entry<String, String> e : values.entrySet()) {
+                ed.putString(e.getKey(), e.getValue() == null ? "" : e.getValue());
+            }
+            boolean ok = ed.commit();
+            if (!ok) {
+                lastError = "commit 返回 false";
+                return false;
+            }
+            makeWorldReadable(ctx);
+            invalidateCache();
+            // 主动推送，不等 LSPosed 的跨进程 pref
+            push(ctx, values);
+            return true;
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
+            return false;
+        }
+    }
+
+    private static void makeWorldReadable(Context ctx) {
+        try {
+            java.io.File f = new java.io.File(ctx.getApplicationInfo().dataDir,
+                    "shared_prefs/" + PREFS_NAME + ".xml");
+            if (f.exists()) {
+                f.setReadable(true, false);
+                java.io.File dir = f.getParentFile();
+                if (dir != null) {
+                    dir.setExecutable(true, false);
+                    dir.setReadable(true, false);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------ 目标进程（读）
+
+    /** 目标进程内的配置来源（由 ConfigBridge 维护），非空时优先用它。 */
+    public static volatile Map<String, String> bridge;
+
     private static volatile Map<String, String> sCache;
     private static volatile long sCacheAt = 0L;
     private static final long CACHE_MS = 1500L;
 
-    /**
-     * hook 侧配置入口（带 1.5s 缓存）。
-     *
-     * 为什么必须缓存：Dialog.show / onGlobalLayout 这类回调触发极频繁，
-     * 每次都读文件会拖慢主线程；文件不可读时还会反复抛异常。
-     * 缓存只保留 1.5s，用户在界面上改完开关，回到应用即生效。
-     */
+    /** 是否真的拿到了配置（而不是回退出来的默认值）。 */
+    private static volatile boolean sKnown = false;
+
+    private static volatile boolean sEmptyLogged = false;
+
+    /** 配置是否可信。false 时调用方不要按配置去改应用界面。 */
+    public static boolean isKnown() {
+        return sKnown;
+    }
+
     public static Map<String, String> loadConfig() {
         long now = System.currentTimeMillis();
+        Map<String, String> b = bridge;
+        if (b != null && !b.isEmpty()) {
+            sKnown = true;
+            sCache = b;
+            sCacheAt = now;
+            return b;
+        }
         Map<String, String> c = sCache;
         if (c != null && now - sCacheAt < CACHE_MS) {
             return c;
         }
-        Map<String, String> m = null;
+        Map<String, String> m = new HashMap<>();
         try {
-            m = load(CONFIG_PATH);
-        } catch (Throwable ignored) {
+            XSharedPreferences xsp = new XSharedPreferences(MODULE_PKG, PREFS_NAME);
+            xsp.reload();
+            Map<String, ?> all = xsp.getAll();
+            for (Map.Entry<String, ?> e : all.entrySet()) {
+                Object v = e.getValue();
+                if (v != null) {
+                    m.put(e.getKey(), String.valueOf(v));
+                }
+            }
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
         }
-        if (m == null || m.isEmpty()) {
-            // 读不到就回退默认值，保证模块永远有可用配置
-            m = new java.util.HashMap<>(AppDefs.defaultConfig());
+        if (m.isEmpty()) {
+            m = new HashMap<>(AppDefs.defaultConfig());
+            if (!sEmptyLogged) {
+                sEmptyLogged = true;
+                try {
+                    de.robv.android.xposed.XposedBridge.log("PureRide: 暂无配置"
+                            + (lastError.length() == 0 ? "" : "（" + lastError + "）")
+                            + "，先不动目标应用，等模块推送");
+                } catch (Throwable ignored) {
+                }
+            }
+        } else {
+            sKnown = true;
         }
         sCache = m;
         sCacheAt = now;
         return m;
     }
 
-    /** 界面保存后主动失效缓存，让目标进程下次读取即拿到新值。 */
     public static void invalidateCache() {
         sCache = null;
         sCacheAt = 0L;
-    }
-
-    public static boolean save(Map<String, String> values) {
-        return saveTo(CONFIG_PATH, values);
-    }
-
-    /** UI 侧写入：优先外部私有目录（分区存储唯一合法写入口）。 */
-    public static boolean saveFor(Context ctx, Map<String, String> values) {
-        if (values == null || values.isEmpty()) {
-            // 绝不写出空配置：空文件会让 hook 侧回退默认值，
-            // 用户关掉某项后表现为「整个模块失效」。
-            return false;
-        }
-        // 权威副本 = 目标进程能读的那个路径
-        boolean ok = saveTo(configPathFor(ctx), values);
-        if (!ok) {
-            ok = saveTo(CONFIG_PATH, values);
-        }
-        if (!ok) {
-            ok = saveTo(fallbackConfigPath(ctx), values);
-        }
-        return ok;
-    }
-
-    public static boolean saveTo(String path, Map<String, String> values) {
-        File f = new File(path);
-        File dir = f.getParentFile();
-        if (dir != null && !dir.exists()) {
-            dir.mkdirs();
-        }
-        FileOutputStream fos = null;
-        OutputStreamWriter w = null;
-        try {
-            fos = new FileOutputStream(f);
-            w = new OutputStreamWriter(fos, "UTF-8");
-            for (Map.Entry<String, String> e : values.entrySet()) {
-                w.write(e.getKey());
-                w.write('=');
-                w.write(e.getValue() == null ? "" : e.getValue());
-                w.write('\n');
-            }
-            w.flush();
-            w.close();
-            w = null;
-            fos = null;
-            return f.exists() && f.length() > 0;
-        } catch (Throwable t) {
-            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
-            return false;
-        } finally {
-            close(w);
-            close(fos);
-        }
-    }
-
-    /** 追加一条命中记录（供 UI 展示）。 */
-    public static void appendReport(String app, String kind, String desc) {
-        File f = new File(REPORT_PATH);
-        File dir = f.getParentFile();
-        if (dir != null && !dir.exists()) {
-            dir.mkdirs();
-        }
-        OutputStreamWriter w = null;
-        try {
-            w = new OutputStreamWriter(new FileOutputStream(f, true), "UTF-8");
-            w.write(app + "\t" + kind + "\t" + desc + "\n");
-            w.flush();
-        } catch (Throwable ignored) {
-        } finally {
-            close(w);
-        }
-    }
-
-    public static String readReport() {
-        return readReport(REPORT_PATH);
-    }
-
-    public static String readReport(String path) {
-        File f = new File(path);
-        if (!f.exists()) {
-            return "";
-        }
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) {
-                sb.append(line).append('\n');
-            }
-            return sb.toString();
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            close(r);
-        }
-    }
-
-    public static void clearReport() {
-        try {
-            new File(REPORT_PATH).delete();
-        } catch (Throwable ignored) {
-        }
     }
 
     // ------------------------------------------------------------ 便捷读取
@@ -307,47 +301,11 @@ public final class Prefs {
         return v == null || v.length() == 0 ? def : v;
     }
 
+    // ------------------------------------------------------------ 命中去重报告
 
-    /** 调试：把保存失败的异常记下来，便于定位分区存储问题。 */
-    public static String lastError = "";
-    private static void close(java.io.Closeable c) {
+    public static void appendReport(String tag, String kind, String desc) {
         try {
-            if (c != null) {
-                c.close();
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** UI 侧读取：外部目录优先，兜底私有目录。 */
-    /**
-     * UI 侧读取：读到多少补多少。
-     * 关键：即使文件缺失或只有部分 key，也要用默认值补齐，
-     * 否则界面保存时会把「缺 key 的配置」写回去，等于把其它开关重置。
-     */
-    public static Map<String, String> loadFor(Context ctx) {
-        java.util.Map<String, String> m = new java.util.HashMap<>(AppDefs.defaultConfig());
-        m.putAll(load(configPathFor(ctx)));
-        m.putAll(load(CONFIG_PATH));
-        m.putAll(load(fallbackConfigPath(ctx)));
-        return m;
-    }
-
-    public static String readReportFor(Context ctx) {
-        String s = readReport(reportPathFor(ctx));
-        if (s.length() == 0) {
-            s = readReport(REPORT_PATH);
-        }
-        return s;
-    }
-
-    public static void clearReportFor(Context ctx) {
-        try {
-            new File(reportPathFor(ctx)).delete();
-        } catch (Throwable ignored) {
-        }
-        try {
-            new File(REPORT_PATH).delete();
+            de.robv.android.xposed.XposedBridge.log(tag + " [" + kind + "] " + desc);
         } catch (Throwable ignored) {
         }
     }

@@ -3,6 +3,8 @@ package com.pureride.hook;
 import android.app.Activity;
 import android.view.View;
 
+import com.pureride.core.AppDefs;
+
 import java.util.Map;
 
 /**
@@ -18,6 +20,9 @@ public interface AppHooker {
 
     /** 日志 TAG。 */
     String tag();
+
+    /** 对应的应用定义（栏目、开关、配置键）。 */
+    AppDefs.AppDef app();
 
     /**
      * 每次界面布局稳定后回调。

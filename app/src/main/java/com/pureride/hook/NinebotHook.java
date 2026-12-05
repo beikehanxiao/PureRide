@@ -2,7 +2,6 @@ package com.pureride.hook;
 
 import android.app.Activity;
 import android.view.View;
-import android.view.ViewGroup;
 
 import com.pureride.core.AppDefs;
 import com.pureride.core.Prefs;
@@ -12,9 +11,6 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedHelpers;
-
 /**
  * 九号出行（cn.ninebot.ninebot）精简逻辑。
  *
@@ -23,6 +19,8 @@ import de.robv.android.xposed.XposedHelpers;
  *  - 主界面不走 Activity.setContentView(View)，底栏靠 ViewTreeObserver 全局监听捕捉；
  *  - 底栏布局 activity_main_bottom.xml，容器 BottomBarLayout，
  *    条目 id：device / moment / shop / service / mine。
+ *
+ * 底栏栏目的藏显统一交给 {@link TabSlim}：逐个开关一一对应、可逆、不会被应用刷回去。
  */
 public final class NinebotHook implements AppHooker {
 
@@ -67,6 +65,11 @@ public final class NinebotHook implements AppHooker {
     }
 
     @Override
+    public AppDefs.AppDef app() {
+        return AppDefs.NINEBOT;
+    }
+
+    @Override
     public void onApplication(Activity a, View decor, boolean firstScan, Map<String, String> cfg) {
         if (a == null || decor == null || !PKG.equals(a.getPackageName())) {
             return;
@@ -75,11 +78,8 @@ public final class NinebotHook implements AppHooker {
             return;
         }
 
-        // 1) 底栏
-        ViewGroup bar = findBottomBar(decor);
-        if (bar != null) {
-            slimBottomBar(bar, cfg);
-        }
+        // 1) 底栏：每次布局都按当前配置重新应用，开关改动即时生效
+        TabSlim.apply(decor, AppDefs.NINEBOT, TAG, cfg);
 
         // 2) 引导 / 红点
         if (Prefs.getBool(cfg, Prefs.KEY_NINEBOT_GUIDE, true)) {
@@ -114,81 +114,6 @@ public final class NinebotHook implements AppHooker {
             }
         }
         return false;
-    }
-
-    // ------------------------------------------------------------ 底栏
-
-    private static ViewGroup findBottomBar(View root) {
-        for (View v : HookUtil.walk(root)) {
-            if (v instanceof ViewGroup
-                    && v.getClass().getName().endsWith("BottomBarLayout")) {
-                return (ViewGroup) v;
-            }
-        }
-        return null;
-    }
-
-    private static void slimBottomBar(ViewGroup bar, Map<String, String> cfg) {
-        Set<String> keep = new HashSet<>();
-        String csv = Prefs.getString(cfg, AppDefs.NINEBOT.tabsKey,
-                AppDefs.NINEBOT.defaultTabsCsv());
-        for (String s : csv.split(",")) {
-            if (s.trim().length() > 0) {
-                keep.add(s.trim());
-            }
-        }
-        if (keep.isEmpty()) {
-            keep.add("device");
-            keep.add("mine");
-        }
-        // 兜底：设备与我的承载控车/账号入口，任何情况下都不允许被隐掉
-        keep.add("device");
-        keep.add("mine");
-
-        for (int i = 0; i < bar.getChildCount(); i++) {
-            View c = bar.getChildAt(i);
-            String id = HookUtil.idName(c);
-            if (id == null || !isKnownTab(id)) {
-                continue;
-            }
-            if (keep.contains(id)) {
-                if (c.getVisibility() != View.VISIBLE) {
-                    c.setVisibility(View.VISIBLE);
-                }
-                reweight(c);
-            } else if (c.getVisibility() != View.GONE) {
-                c.setVisibility(View.GONE);
-                HookUtil.report(TAG, "tab", tabLabel(id) + " 底栏入口");
-            }
-        }
-        bar.requestLayout();
-    }
-
-    private static boolean isKnownTab(String id) {
-        for (AppDefs.TabDef t : AppDefs.NINEBOT.tabs) {
-            if (t.id.equals(id)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String tabLabel(String id) {
-        for (AppDefs.TabDef t : AppDefs.NINEBOT.tabs) {
-            if (t.id.equals(id)) {
-                return t.label;
-            }
-        }
-        return id;
-    }
-
-    private static void reweight(View v) {
-        ViewGroup.LayoutParams lp = v.getLayoutParams();
-        if (lp instanceof android.widget.LinearLayout.LayoutParams) {
-            ((android.widget.LinearLayout.LayoutParams) lp).weight = 1f;
-            lp.width = 0;
-            v.setLayoutParams(lp);
-        }
     }
 
     // ------------------------------------------------------------ 通用隐藏

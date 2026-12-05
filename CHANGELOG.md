@@ -1,0 +1,71 @@
+# 更新日志
+
+## 1.5（versionCode 6）
+
+### 修复：底栏栏目开关不生效，底栏始终停在默认的两项
+
+三个独立原因叠在一起，任何一个都足以让开关看起来「完全没用」。
+
+**1. 配置只走 XSharedPreferences，读不到就静默回退默认值**
+
+模块设置写在 `pureride_prefs` 里，目标进程用 `XSharedPreferences` 跨进程读取。
+部分机型上目标进程读不到这个文件，`getAll()` 返回空，
+代码于是回退到 `AppDefs.defaultConfig()` —— 而默认值恰好只保留两个栏目。
+表现就是：底栏永远两项，界面上怎么调都没反应。
+
+**2. ConfigBridge 初始化拿到 null Context**
+
+`Application.attach` 之后立刻初始化配置桥，内部用 `ctx.getApplicationContext()` 取上下文。
+这一瞬间 `LoadedApk` 还没把 Application 记录下来，该调用返回 `null`，
+于是本地缓存读取、推送接收器注册、启动拉取全部抛 `NullPointerException`，
+三条通道同时空转：
+
+```
+PureRide-Bridge: 读本地缓存失败: NullPointerException ...
+PureRide-Bridge: 注册推送接收器失败: NullPointerException ...
+PureRide-Bridge: 拉取配置失败: NullPointerException ...
+```
+
+改为直接使用传入的 `Application` 对象（它本身就是 `Context`）。
+
+**3. 底栏逻辑写死了必须保留的栏目，且隐藏不可逆**
+
+- 九号写死保留「设备 / 我的」，小牛写死保留「车况 / 我的」，这两个开关天然无效；
+- 小牛隐藏栏目时把宽高改成 0 并禁用控件，重新打开时只恢复可见性，
+  宽高仍是 0 —— 开关打开了，栏目还是看不见；
+- 九号没有可见性守卫，应用在数据加载完成后会自己把栏目刷回来。
+
+### 改动
+
+- **新增 `ConfigBridge`**：目标进程侧三条通道 —— 本地缓存（重启不丢）、
+  模块显式广播推送（改完即刻生效）、启动时有序广播拉取（冷启动也能拿到）。
+  不再单点依赖 LSPosed 的跨进程 pref。
+- **新增 `PrefsGate`**：模块侧应答目标应用的配置请求（manifest 注册的广播接收器）。
+- **新增 `TabSlim`**：两个应用的底栏藏显统一到这里。
+  - 不写死任何「必须保留」的栏目，每个开关真的控制一个栏目；
+  - 隐藏前记录原始宽 / 高 / 权重 / 启用状态，重新打开按原值还原；
+  - 先按 `BottomBarLayout` 容器找，找不到退化为整棵视图树按资源 id 找，
+    并隐藏条目所在的那一层容器；
+  - `View.setVisibility` 守卫，拦住应用自己把已关掉的栏目重新显示出来。
+- **`Prefs`**：新增 `encode` / `decode`（URL 编码的 key=value，广播载荷）与 `isKnown()`。
+  读不到配置时不再假装「默认值就是用户的设置」—— 配置未知时底栏精简什么都不做，
+  让应用保持原样。
+
+### 验证
+
+真机 Android 17 / KernelSU + LSPosed：
+
+```
+PureRide-Bridge: 收到配置（推送，9 项）
+PureRide-Ninebot: [tab] 商城 底栏入口
+PureRide-Ninebot: [tab] 服务 底栏入口
+PureRide-Bridge: 收到配置（拉取，9 项）
+```
+
+设置 `ninebot_tabs=device,moment,mine`（九号保留设备 / 发现 / 我的）、
+`niu_tabs=main_buttom_state,main_buttom_bbs,main_buttom_mall`（小牛保留车况 / 社区 / 牛市），
+两个应用的底栏与实际设置完全一致。
+
+## 1.1
+
+首个公开版本：九号出行 / 小牛电动广告与运营弹窗拦截、底栏栏目精简。

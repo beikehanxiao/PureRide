@@ -26,6 +26,15 @@
             </intent-filter>
         </activity>
 
+        <!-- 被修改的应用来要配置时回答它（不需要任何权限，只回设置项） -->
+        <receiver
+            android:name=".PrefsGate"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.pureride.GET" />
+            </intent-filter>
+        </receiver>
+
         <meta-data
             android:name="xposedmodule"
             android:value="true" />

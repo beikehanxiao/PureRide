@@ -1,20 +1,15 @@
 package com.pureride.hook;
 
 import android.app.Activity;
-import android.app.Application;
 import android.app.Dialog;
 import android.content.Context;
-import android.os.Bundle;
-import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 
 import com.pureride.core.AppDefs;
 import com.pureride.core.Prefs;
 
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -31,6 +26,8 @@ import de.robv.android.xposed.XposedHelpers;
  *              main_treasure_surprise_dialog、main_image_dialog
  *  - 社区 banner：bbsGroupHomeAdsBanner*
  *  - 无第三方广告 SDK，广告全走自家接口，只能运行时拦截。
+ *
+ * 底栏栏目的藏显统一交给 {@link TabSlim}。
  */
 public final class NiuHook implements AppHooker {
 
@@ -63,6 +60,11 @@ public final class NiuHook implements AppHooker {
     }
 
     @Override
+    public AppDefs.AppDef app() {
+        return AppDefs.NIU;
+    }
+
+    @Override
     public void onApplication(Activity a, View decor, boolean firstScan, Map<String, String> cfg) {
         // 注意：这里的处理必须幂等，且每次都执行。
         // 小牛退出重进时 Activity 可能是复用的实例，视图树会被重新填充，
@@ -76,15 +78,8 @@ public final class NiuHook implements AppHooker {
 
         boolean adsOn = Prefs.getBool(cfg, Prefs.KEY_NIU_ADS, true);
 
-        // 1) 底栏
-        ViewGroup bar = findBottomBar(decor);
-        if (bar != null) {
-            slimBottomBar(bar, cfg);
-        } else if (sDiag < 4 && a.getClass().getName().contains("Main")) {
-            sDiag++;
-            HookUtil.log(TAG, "诊断: " + a.getClass().getSimpleName()
-                    + " 未找到 BottomBarLayout，视图树=" + dumpIds(decor));
-        }
+        // 1) 底栏：每次布局都按当前配置重新应用，开关改动即时生效
+        TabSlim.apply(decor, AppDefs.NIU, TAG, cfg);
 
         // 2) 广告控件：每次布局变化都重新清理一遍。
         //    广告是异步插入的，只在 onResume 扫一次会漏掉后到的控件，
@@ -315,105 +310,9 @@ public final class NiuHook implements AppHooker {
                 }
             });
             HookUtil.log(TAG, "inflate + onCreate ad hooks installed");
-
-            // 兜底 4：BottomBarTextView 的 setVisibility 强制 GONE。
-            // 小牛主界面会在数据加载完成后重新 setVisibility(VISIBLE)，
-            // 只在布局回调里改会被覆盖，必须在 setter 层拦住。
-            try {
-                Class<?> bbCls = XposedHelpers.findClass(
-                        "com.niu.cloud.main.bottombar.BottomBarTextView", cl);
-                XposedBridge.hookAllMethods(bbCls, "setVisibility", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        try {
-                            Object arg = param.args[0];
-                            if (!(arg instanceof Integer) || (Integer) arg != View.VISIBLE) {
-                                return;
-                            }
-                            View v = (View) param.thisObject;
-                            String id = HookUtil.idName(v);
-                            if (id == null) {
-                                return;
-                            }
-                            Map<String, String> now = Prefs.loadConfig();
-                            if (!Prefs.getBool(now, AppDefs.NIU.enableKey, true)) {
-                                return;
-                            }
-                            if (keptTabs(now).contains(id)) {
-                                return;
-                            }
-                            // 目标 tab 不允许重新显示
-                            param.args[0] = View.GONE;
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
-                HookUtil.log(TAG, "BottomBarTextView.setVisibility guard installed");
-
-                // 兜底 5：隐藏的 tab 若被点击，吞掉事件
-                Class<?> barCls = XposedHelpers.findClass(
-                        "com.niu.cloud.main.bottombar.BottomBarLayout", cl);
-                for (java.lang.reflect.Method m : barCls.getDeclaredMethods()) {
-                    if (m.getParameterTypes().length != 1
-                            || m.getParameterTypes()[0] != View.class) {
-                        continue;
-                    }
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                View v = (View) param.args[0];
-                                if (v != null && v.getVisibility() == View.GONE) {
-                                    param.setResult(null);
-                                }
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                    });
-                }
-                HookUtil.log(TAG, "BottomBarLayout click guard installed");
-            } catch (Throwable t) {
-                HookUtil.log(TAG, "BottomBarTextView guard skip: " + t);
-            }
         } catch (Throwable t) {
             HookUtil.log(TAG, "Dialog.show hook failed: " + t);
         }
-    }
-
-    private static int sDiag = 0;
-
-    /** dump 视图树里的 id 名 + 类名，用于定位底栏容器。 */
-    private static String dumpIds(View root) {
-        StringBuilder sb = new StringBuilder();
-        int n = 0;
-        for (View v : HookUtil.walk(root)) {
-            String id = HookUtil.idName(v);
-            String cls = v.getClass().getSimpleName();
-            if (sb.length() > 1800 || n > 90) {
-                break;
-            }
-            if (sb.length() > 0) {
-                sb.append(',');
-            }
-            sb.append(id == null ? cls : id);
-            n++;
-        }
-        return sb.length() == 0 ? "(空)" : sb.toString();
-    }
-
-    /** 当前配置下要保留的 tab 集合。 */
-    private static Set<String> keptTabs(Map<String, String> cfg) {
-        Set<String> keep = new HashSet<>();
-        String csv = Prefs.getString(cfg, AppDefs.NIU.tabsKey, AppDefs.NIU.defaultTabsCsv());
-        for (String s : csv.split(",")) {
-            if (s.trim().length() > 0) {
-                keep.add(s.trim());
-            }
-        }
-        // 车况与我的永远保留
-        keep.add("main_buttom_state");
-        keep.add("main_buttom_my_info");
-        return keep;
     }
 
     /** 按资源名精确隐藏广告控件（原版 niu-lite 验证过的方式）。 */
@@ -433,79 +332,6 @@ public final class NiuHook implements AppHooker {
                 }
                 HookUtil.report(TAG, "ad", name);
             }
-        }
-    }
-
-    // ------------------------------------------------------------ 底栏
-
-    private static ViewGroup findBottomBar(View root) {
-        for (View v : HookUtil.walk(root)) {
-            if (v instanceof ViewGroup
-                    && v.getClass().getName().endsWith("BottomBarLayout")) {
-                return (ViewGroup) v;
-            }
-        }
-        return null;
-    }
-
-    private static void slimBottomBar(ViewGroup bar, Map<String, String> cfg) {
-        Set<String> keep = keptTabs(cfg);
-
-        for (int i = 0; i < bar.getChildCount(); i++) {
-            View c = bar.getChildAt(i);
-            String id = HookUtil.idName(c);
-            if (id == null || !isKnownTab(id)) {
-                continue;
-            }
-            if (keep.contains(id)) {
-                if (c.getVisibility() != View.VISIBLE) {
-                    c.setVisibility(View.VISIBLE);
-                }
-                reweight(c);
-            } else {
-                if (c.getVisibility() != View.GONE) {
-                    c.setVisibility(View.GONE);
-                    HookUtil.report(TAG, "tab", label(id) + " 底栏入口");
-                }
-                c.setEnabled(false);
-                // GONE 之外还要把尺寸清零：部分布局在 GONE 后仍按 minWidth 占位
-                ViewGroup.LayoutParams lp = c.getLayoutParams();
-                if (lp != null) {
-                    if (lp instanceof android.widget.LinearLayout.LayoutParams) {
-                        ((android.widget.LinearLayout.LayoutParams) lp).weight = 0f;
-                    }
-                    lp.width = 0;
-                    lp.height = 0;
-                    c.setLayoutParams(lp);
-                }
-            }
-        }
-        bar.requestLayout();
-    }
-
-    private static boolean isKnownTab(String id) {
-        for (AppDefs.TabDef t : AppDefs.NIU.tabs) {
-            if (t.id.equals(id)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String label(String id) {
-        for (AppDefs.TabDef t : AppDefs.NIU.tabs) {
-            if (t.id.equals(id)) {
-                return t.label;
-            }
-        }
-        return id;
-    }
-
-    private static void reweight(View v) {
-        ViewGroup.LayoutParams lp = v.getLayoutParams();
-        if (lp instanceof android.widget.LinearLayout.LayoutParams) {
-            ((android.widget.LinearLayout.LayoutParams) lp).weight = 1f;
-            v.setLayoutParams(lp);
         }
     }
 }

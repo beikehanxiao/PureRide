@@ -11,10 +11,11 @@ import android.view.ViewTreeObserver;
 
 import com.pureride.core.Prefs;
 import com.pureride.hook.AppHooker;
+import com.pureride.hook.ConfigBridge;
 import com.pureride.hook.HookRegistry;
 import com.pureride.hook.HookUtil;
-import com.pureride.hook.NinebotHook;
 import com.pureride.hook.NiuHook;
+import com.pureride.hook.TabSlim;
 
 import java.util.Collections;
 import java.util.Map;
@@ -39,7 +40,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *     这样不依赖任何具体应用的挂载方式（Fragment / Compose / addContentView 都能覆盖）。
  *  2. 加固应用（如九号出行的网易易盾）会延迟解密业务 dex，
  *     所以 hook 安装前先轮询等待目标类可加载。
- *  3. 具体应用的清理逻辑全部收在 AppHooker 里，本类不含任何业务规则。
+ *  3. 配置由 ConfigBridge 负责：本地缓存 + 模块推送 + 启动时主动拉取，
+ *     不再单靠 LSPosed 的跨进程 pref，改完设置即时生效。
+ *  4. 具体应用的清理逻辑全部收在 AppHooker 里，本类不含任何业务规则。
  */
 public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
@@ -58,6 +61,9 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
             Collections.synchronizedSet(new java.util.HashSet<String>());
     private static Application sApp;
     private static String sModulePath;
+
+    /** 当前在前台的 Activity，收到新配置时直接对它重新应用。 */
+    private static volatile Activity sCurrent;
 
     /** 已挂监听且已做过首次扫描的 Activity。 */
     private static final Set<Activity> sWatched =
@@ -125,18 +131,43 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
         // registerActivityLifecycleCallbacks 在 attach 阶段调用完全安全，
         // 加固应用的业务类即使还没解密，也不影响回调注册。
         registerLifecycle(hooker, cl);
+
+        // 底栏栏目的可见性守卫：拦住应用自己把已关掉的栏目重新显示出来
+        TabSlim.installVisibilityGuard(cl, hooker.app(), hooker.tag());
+
+        // 配置通道：本地缓存 + 模块推送 + 启动拉取
+        ConfigBridge.setListener(new ConfigBridge.Listener() {
+            @Override
+            public void onConfig(final Map<String, String> cfg) {
+                final Activity a = sCurrent;
+                if (a == null) {
+                    return;
+                }
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            if (a.isFinishing()) {
+                                return;
+                            }
+                            View d = HookUtil.decor(a);
+                            if (d != null) {
+                                hooker.onApplication(a, d, false, cfg);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        });
+        if (sApp != null) {
+            ConfigBridge.init(sApp);
+        }
+
         HookUtil.log(hooker.tag(), "install done, pkg=" + hooker.pkg());
         // 写激活标记：hook 真正跑起来才写，UI 据此判断 LSPosed 是否已生效
         com.pureride.util.ActivationMark.touch(hooker.pkg());
         com.pureride.util.ActivationMark.writeSnapshot(hooker.pkg());
-    }
-
-    private static String mainActivityName(AppHooker hooker) {
-        if (hooker instanceof NiuHook) {
-            // 小牛未加固，用任意已存在的类即可确认 ClassLoader 可用
-            return "com.niu.cloud.main.bottombar.BottomBarTextView";
-        }
-        return "cn.ninebot.ninebot.mainshell.MainActivity";
     }
 
     private static void registerLifecycle(final AppHooker hooker, final ClassLoader cl) {
@@ -163,6 +194,7 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
 
                 @Override
                 public void onActivityResumed(Activity activity) {
+                    sCurrent = activity;
                     watch(hooker, activity);
                     try {
                         Map<String, String> cfg = Prefs.loadConfig();
@@ -193,6 +225,9 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
 
                 @Override
                 public void onActivityDestroyed(Activity activity) {
+                    if (sCurrent == activity) {
+                        sCurrent = null;
+                    }
                 }
             });
             HookUtil.log(hooker.tag(), "ActivityLifecycleCallbacks registered");
@@ -230,6 +265,7 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
                         if (!hooker.pkg().equals(a.getPackageName())) {
                             return;
                         }
+                        sCurrent = a;
                         Map<String, String> cfg = Prefs.loadConfig();
                         if (hooker.shouldFinish(a, cfg)) {
                             a.finish();
