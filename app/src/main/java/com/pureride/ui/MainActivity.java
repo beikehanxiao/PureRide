@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private LinearLayout headerBox;
     private FrameLayout contentBox;
+    private ScrollView scrollView;
     private LinearLayout tabBar;
     private com.pureride.util.LsposedStatus status = com.pureride.util.LsposedStatus.OFFLINE;
     private boolean activated = false;
@@ -127,11 +128,34 @@ public class MainActivity extends Activity {
     }
 
     private void render() {
+        render(false);
+    }
+
+    /**
+     * 閲嶅缓鐣岄潰銆俙n     *
+     * @param keepScroll 淇濈暀鍐呭鍖烘粴鍔ㄤ綅缃€傛嫧寮€鍏炽€佺姸鎬佸埛鏂颁紶 true 鈥斺€擿n     *                   鏁撮〉閲嶅缓浼氭妸 ScrollView 鎹㈡帀锛屾粴鍔ㄤ綅缃繀椤绘樉寮忚繕鍘燂紝
+     *                   鍚﹀垯姣忓姩涓€涓嬪紑鍏冲氨琚脊鍥炴渶涓婃柟銆傚垏鎹㈠簳閮?tab 浼?false銆俙n     */
+    private void render(boolean keepScroll) {
+        int keepY = 0;
+        if (keepScroll && scrollView != null) {
+            keepY = scrollView.getScrollY();
+        }
         headerBox.removeAllViews();
         headerBox.addView(buildHeader());
         contentBox.removeAllViews();
         contentBox.addView(buildContent());
         buildTabBar();
+        if (keepY > 0 && scrollView != null) {
+            final int y = keepY;
+            scrollView.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (scrollView != null) {
+                        scrollView.scrollTo(0, y);
+                    }
+                }
+            });
+        }
     }
 
     // ------------------------------------------------------------ 顶部
@@ -220,6 +244,7 @@ public class MainActivity extends Activity {
 
     private View buildContent() {
         ScrollView sv = new ScrollView(this);
+        scrollView = sv;
         sv.setFillViewport(true);
         sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         sv.setClipToPadding(false);
@@ -268,7 +293,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 com.pureride.util.LsposedStatus.invalidate();
                 detecting = true;
-                render();
+                render(true);
                 queryAsync();
             }
         });
@@ -833,7 +858,27 @@ public class MainActivity extends Activity {
     private void commit() {
         Prefs.saveFor(MainActivity.this, cfg);
         Prefs.invalidateCache();
-        render();
+        // 鍙噸寤哄唴瀹癸紝浣嗕繚鐣欐粴鍔ㄤ綅缃細鎷ㄤ竴涓嬪紑鍏充笉璇ヨ寮瑰洖椤堕儴
+        render(true);
+    }
+
+    /** 涓ゆ鐘舵€佹槸鍚︾瓑浠凤紙鐗堟湰銆佹ā鍧楁暟銆佹縺娲绘潵婧愰兘娌″彉灏变笉閲嶅缓鐣岄潰锛夈€?*/
+    private static boolean sameStatus(com.pureride.util.LsposedStatus a,
+                                      com.pureride.util.LsposedStatus b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return a.connected == b.connected
+                && a.versionCode == b.versionCode
+                && a.apiVersion == b.apiVersion
+                && a.installedModules == b.installedModules
+                && a.enabledModules == b.enabledModules
+                && eq(a.versionName, b.versionName)
+                && eq(a.activatedBy, b.activatedBy);
+    }
+
+    private static boolean eq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 
     /**
@@ -864,14 +909,14 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        com.pureride.util.LsposedStatus prev = status;
+                        boolean wasDetecting = detecting;
                         boolean was = activated;
                         detecting = false;
                         status = st;
                         activated = st.connected;
-                        if (was != activated) {
-                            render();
-                        } else if (tab == TAB_HOME) {
-                            render();
+                        if (wasDetecting || was != activated || !sameStatus(prev, st)) {
+                            render(true);
                         }
                     }
                 });
