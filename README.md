@@ -1,38 +1,137 @@
 # PureRide
 
-Xposed/LSPosed 模块，作用域：九号出行（`cn.ninebot.ninebot`）+ 小牛电动（`com.niu.cloud`）。
+路远心净，风起即骋。
 
-包名 `com.pureride`，入口 `com.pureride.ModuleMain`，当前 versionCode 2 / versionName 1.1。
+一个基于 LSPosed/Xposed 的骑行应用净化模块，同时作用于**九号出行**与**小牛电动**，帮你留住想要的底部栏目、屏蔽不想看的内容。
 
-## 功能改动记录
+Xposed / LSPosed 模块，用来精简两电动车 App 的底部栏目、顺手挡掉开屏广告和运营弹窗。
 
-按需求只改了两处，其他逻辑一律未动：
+- 包名：`com.pureride`
+- 入口：`com.pureride.ModuleMain`
+- 版本：versionCode 2 / versionName 1.1
+- 最低系统：Android 8.0（minSdk 26），targetSdk 34
+- Xposed API：`xposedminversion 93`
 
-1. **应用名**：`PureRide净骋` → `PureRide`（`res/values/strings.xml` 的 `app_name`，主界面大标题也已同步）
-2. **图标统一**：桌面图标与界面 Logo 都用定稿图 `ic192.png`（蓝色小狼圆形头像，192×192）
+---
 
-## 目录
+## 一、作用域
 
+模块只对下面两个包生效，别的不碰：
+
+| 应用 | 包名 |
+|---|---|
+| 九号出行 | `cn.ninebot.ninebot` |
+| 小牛电动 | `com.niu.cloud` |
+
+作用域写在 manifest 的 `xposedscope` 里（多个包用分号写在同一行）：
+
+```xml
+<meta-data android:name="xposedscope"
+           android:value="cn.ninebot.ninebot;com.niu.cloud" />
 ```
-app/src/main/java/com/pureride/     Java 源码
-    ModuleMain.java                  Xposed 入口
-    core/    Prefs, AppDefs
-    hook/    NinebotHook, NiuHook, AppHooker, HookRegistry, HookUtil
-    ui/      MainActivity, MonetPalette, Widgets
-    util/    LsposedProbe, ActivationStatus
-app/src/main/AndroidManifest.xml    标准可编译 manifest（推荐用这个）
-app/src/main/res/values/strings.xml app_name = PureRide
-app/src/main/res/mipmap-*/          五档密度图标（与 ic192 同一张，系统自行缩放）
-app/src/main/assets/                xposed_init + 打赏码
-app/libs/xposed-api.jar             Xposed API（compileOnly，不打进 APK）
-stub/                               Xposed API 占位编译用
-tools/                              手写 arsc / axml 生成器，签名与对齐脚本
-build.sh                            原一键构建脚本（依赖手写生成器，当前有缺陷）
-```
 
-## 构建
+在 LSPosed 里启用 PureRide 后，作用域里勾上这两个应用即可。
 
-准备 JDK 17+ 与 Android SDK（compileSdk 34），然后在工程根目录：
+---
+
+## 二、作用范围
+
+### 九号出行（`cn.ninebot.ninebot`）
+
+| 位置 | 说明 |
+|---|---|
+| 底部栏 `BottomBarLayout` | 五个条目：`device` 设备 / `moment` 发现 / `shop` 商城 / `service` 服务 / `mine` 我的 |
+| 新手引导遮罩 | `startGuideTipsView`、`ivTipsbg`、`btnNext`、`tvSkip` |
+| 发现页引导 | `container_discover_hint`、`tv_discover_hint` |
+| 运营页面 | `cn.ninebot.moment.question.*` 问卷/话题推广页 |
+| 广告页 | `*.mainshell.AdDisplayActivity` 启动广告 |
+| 权益页 | `*.account.accountmanager.UserRightsCenterActivity` |
+| 其他运营页 | `*.moment.tab.TabAdjustActivity` |
+
+应用是网易易盾加固，业务 dex 运行时才解密，所以 hook 采用延迟安装；主界面不走 `setContentView(View)`，底栏靠视图树监听捕捉。
+
+### 小牛电动（`com.niu.cloud`）
+
+| 位置 | 说明 |
+|---|---|
+| 底部栏 `BottomBarLayout` | 四个条目：`main_buttom_state` 车况 / `main_buttom_bbs` 社区 / `main_buttom_mall` 牛市 / `main_buttom_my_info` 我的 |
+| 开屏页 | `com.niu.cloud.launch.WelComeActivity`，广告控件 `adsImgView`、`skipAdsBtn` |
+| 首页弹窗 | `main_story_dialog`、`main_treasure_luck_dialog`、`main_treasure_surprise_dialog`、`main_image_dialog` |
+| 社区 Banner | `bbsGroupHomeAdsBanner*` 系列 |
+| 运营浮层 | `PopupWindow` 形式的推广层 |
+| 异步插入的广告 | 布局 `inflate` 出来后按资源 id 清理 |
+
+小牛没有接第三方广告 SDK，广告全走自家接口，只能在运行时拦截。
+
+---
+
+## 三、特性
+
+**安全第一**
+- 只改 `View` 的可见性和布局权重，不碰业务方法、不改返回值、不伪造数据
+- 兜底保留：九号的「设备 / 我的」、小牛的「车况 / 我的」在代码里写死不参与隐藏，界面也拦着不让关到零
+
+**改完即生效**
+- 配置写在 LSPosed 共享 SharedPreferences（`xposedsharedprefs=true`），改动下一次界面刷新就吃到，不用重启手机
+- 目标应用每次 `onResume` / 布局变化都会重新应用一遍，退出重进不会失效
+
+**多手段兜底**
+- 小牛底栏会自己把条目重新 `setVisibility(VISIBLE)`，所以在 setter 层直接改参数为 `GONE`
+- 隐藏掉的 tab 若被点到，点击事件在容器层直接吞掉
+- 弹窗在 `Dialog.show` 时判断类名与内部控件，命中就显示后立刻关掉（不拦 `show`，避免 Dialog 状态错乱）
+- 开屏广告异步加载，进入开屏页后最多盯 5 秒（每 250ms 扫一次），之后放手不拖慢启动
+
+**界面**
+- 莫奈取色（Android 12 动态主题），跟随系统深浅色
+- 概览页实时显示 LSPosed 连接状态、框架版本、API、已装/已启用模块数，3 秒轮询一次，在 LSPosed 里开关模块不用重进 App
+- 底部三栏：概览 / 应用 / 设置
+
+**干净**
+- manifest 里只声明了外部存储的读 / 写 / 管理权限，没有网络权限；模块不联网、不统计、不接第三方 SDK
+- 不在 APK 里放 `META-INF/xposed/`，走旧式加载入口，避免 LSPosed 新式路径要求替换混淆类名的问题
+
+**好扩展**
+- 加新应用只需两步：`AppDefs` 里加一条 `AppDef`，`HookRegistry` 里注册对应 `Hooker`，界面和配置读写会自动跟上
+
+---
+
+## 四、功能
+
+### 九号出行
+
+| 功能 | 默认 | 说明 |
+|---|---|---|
+| 启用该应用的精简 | 开 | 关掉后这个应用完全不处理 |
+| 隐藏新手引导 | 开 | 只处理引导遮罩和「发现」跳转角标，不含车辆信息 |
+| 拦截运营页面 | 开 | 问卷/话题推广、权益中心等页面进入即关闭 |
+| 跳过开屏广告 | 开 | 进启动广告页立即跳过 |
+| 保留的底部栏目 | 设备、我的 | 发现 / 商城 / 服务 可自行关掉 |
+
+### 小牛电动
+
+| 功能 | 默认 | 说明 |
+|---|---|---|
+| 启用该应用的精简 | 开 | 关掉后这个应用完全不处理 |
+| 移除广告 | 开 | 开屏广告、社区 Banner、异步插入的广告视图 |
+| 拦截推广弹窗 | 开 | 首页活动弹窗、抽奖/惊喜弹窗、运营浮层 |
+| 保留的底部栏目 | 车况、我的 | 社区 / 牛市 可自行关掉 |
+
+---
+
+## 五、安装与使用
+
+1. 手机已装 LSPosed（或兼容的 Xposed 框架）
+2. 安装 PureRide，在 LSPosed 里启用，作用域勾选「九号出行」和「小牛电动」
+3. 打开 PureRide：「应用」页里选择要保留的底部栏目、开关各项精简
+4. 重新打开目标应用，改动生效
+
+模块界面顶部会显示 LSPosed 是否已连接；没连上时所有 hook 都不会生效。
+
+---
+
+## 六、构建
+
+准备 JDK 17+ 与 Android SDK（compileSdk 34），在工程根目录：
 
 ```bash
 gradle assembleRelease
@@ -40,9 +139,7 @@ gradle assembleRelease
 
 产物：`app/build/outputs/apk/release/app-release.apk`
 
-### 本地配置（local.properties）
-
-`local.properties` 不进仓库，需要自己建一个，内容形如：
+签名信息从 `local.properties` 读取（该文件不进仓库）：
 
 ```properties
 sdk.dir=C\:\\Users\\you\\AppData\\Local\\Android\\Sdk
@@ -52,65 +149,49 @@ PURERIDE_KEY_ALIAS=你的别名
 PURERIDE_KEY_PASSWORD=你的key密码
 ```
 
-没配签名时 `assembleRelease` 仍能产出**未签名**的 APK，需要自己用 apksigner 签。
-签名密钥库（`ks.jks`）不随仓库提供。
+没有配置签名时仍能产出未签名的 release 包，需要自己用 apksigner 签名。
 
-### 手写构建（不推荐，仅备查）
+---
+
+## 七、已知限制
+
+- 广告和弹窗是按控件 id / 类名特征拦的，目标应用大版本更新后可能需要补新的 id
+- 开屏广告只处理自家接口下发的，不涉及第三方 SDK
+- 模块不改网络请求，不模拟定位，不修改车辆数据
+- 九号的加固会延迟解密 dex，首次进入应用时 hook 生效可能略晚于启动
+
+---
+
+## 八、参考
+
+- 作者主页：https://github.com/beikehanxiao
+- 开源仓库：https://github.com/beikehanxiao/PureRide
+- 酷安：https://www.coolapk.com/u/40130568
+
+## 许可
+
+仅供学习交流，使用风险自负。修改和分发请保留出处。
+
+## ✨ 特性
+
+- 双应用支持：九号出行 `cn.ninebot.ninebot` + 小牛电动 `com.niu.cloud`
+- 主界面随 LSPosed 连接状态自动变色（激活绿色 / 未激活灰白）
+- 应用页可自由勾选要保留的底部栏目
+- 完全免费、无广告；如果替你省下了时间，欢迎随意打赏
+
+## 📦 作用域
+
+| 应用 | 包名 |
+|---|---|
+| 九号出行 | `cn.ninebot.ninebot` |
+| 小牛电动 | `com.niu.cloud` |
+
+## 🔧 构建
+
+推荐使用 Gradle + Android SDK 打包（会产生标准合规的资源表）：
 
 ```bash
-sh build.sh      # 需要 javac / java / r8.jar / android.jar / apksig.jar / python3
-```
-
-依赖 `tools/gen_arsc.py` 与 `tools/axml3.py`。**这两个脚本产出的包在 HyperOS 上资源表被判不可用**，
-详见下文。
-
-## 问题记录：手写 arsc 不可靠
-
-### 现象
-
-- 桌面图标：**棕色网格底 + 白色安卓机器人**（系统默认图标）
-- 应用名：显示 **`com.pureride`**（包名），不是 `PureRide`
-- 系统日志：`hyper_theme: activity label not found [not-found]: pkg=com.pureride`
-
-这是 PMS 完全没读到资源表时的兜底行为：名字取包名、图标取默认机器人。
-旁边的 Rain 模块（`love.nairain.hook`）显示正常，说明不是桌面主题或图标包的问题。
-
-### 已经试过并排除的修改
-
-| 序号 | 改动 | 结果 |
-|---|---|---|
-| 1 | `ResTable_package` headerSize 288 → 284 | 失败（真实 APK 本来就是 288，改回） |
-| 2 | typeId 按 AOSP 标准（string=18, mipmap=15） | 失败 |
-| 3 | `ResTable_config` size 28 → 64（headerSize 48 → 84） | 失败 |
-| 4 | 字符串池 UTF-8(flags=0x100) → UTF-16(flags=0x0) | 失败 |
-| 5 | typeStrings 只写实际类型，去掉 16 个空 chunk | 失败 |
-
-每次都能通过 apktool 反编译验证（strings.xml 正确输出 `PureRide`，public.xml 输出正确 id），
-但系统始终读不到。
-
-### 结论
-
-**手写 arsc 这条路不可靠，继续逐个字段试探收益很低。** 问题出在原生 C++ `ResTable` 的严格解析上，
-而 apktool（Java）解析宽松，所以一直给出"看起来正常"的假信号。
-
-**推荐路线**：用 Gradle + aapt2 重新打包，一次做对，不再手写 arsc。
-
-如果必须在设备上打（没有 Android SDK），那需要一份 **ARM64 版 aapt2**：
-从 https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2/ 下载 `aapt2-*-linux.jar`，
-里面含各架构二进制；`tools/` 下现存的 `aapt2` 是 **x86-64**，设备执行报 `Exec format error`。
-
-## 签名
-
-签名信息通过 `local.properties` 提供（见上文），密钥库本身不随仓库发布。
-用同一份密钥签出的包可以直接覆盖安装既有版本，换密钥则必须先卸载旧版。
-
-## 注意
-
-- **不要**在 APK 里加 `META-INF/xposed/` 目录。一旦存在，LSPosed 会走新式加载路径，
-  要求把模块里的 `de.robv.*` 引用替换成它内部的混淆类名，自编 dex 对不上就会
-  `ClassNotFoundException: com.pureride.ModuleMain`，模块整体失效。
-  作用域改由 manifest 的 `xposedscope` 提供（多个包用分号写在同一行）。
-- `xposedscope` 只解析一条 meta-data，重复写会被系统去重只剩第一条。
+./gradlew assembleRelease
 
 ## 许可
 
