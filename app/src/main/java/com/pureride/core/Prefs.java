@@ -64,7 +64,7 @@ public final class Prefs {
     public static final String KEY_NIU_DIALOG = "niu_dialog";
 
     /** 模块版本，用于激活标记与界面展示。 */
-    public static final String VERSION = "1.6";
+    public static final String VERSION = "1.7";
 
     /** 模块编译时对应的 Xposed API 版本。 */
     public static final int API_VERSION = 102;

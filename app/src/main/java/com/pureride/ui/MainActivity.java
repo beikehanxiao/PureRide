@@ -376,7 +376,8 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 sw.toggle();
                 cfg.put(app.enableKey, sw.isChecked() ? "1" : "0");
-                commit();
+                // 鎬诲紑鍏充細澧炲噺鏁村潡琛岋紝蹇呴』閲嶅缓
+                commitAndRender();
             }
         });
         head.addView(sw);
@@ -855,10 +856,16 @@ public class MainActivity extends Activity {
         commit();
     }
 
+    /**
+     * 淇濆瓨閰嶇疆锛屼絾涓嶉噸寤虹晫闈€俙n     *
+     * 鎷ㄥ姩鐨勯偅涓紑鍏宠嚜宸卞凡缁忓垏鎹㈠ソ鐘舵€侊紱鏁撮〉閲嶅缓浼氭妸 ScrollView 鎹㈡帀锛宍n     * 鍏堟寜 y=0 鐢讳竴甯с€佸啀鎶婃粴鍔ㄤ綅缃媺鍥炴潵锛岃鎰熶笂灏辨槸涓€涓嬭交寰姈鍔ㄣ€俙n     * 闇€瑕佹敼鍙樿鏁扮粨鏋勭殑鎿嶄綔锛堟€诲紑鍏筹級鐢?commitAndRender()銆俙n     */
     private void commit() {
         Prefs.saveFor(MainActivity.this, cfg);
         Prefs.invalidateCache();
-        // 鍙噸寤哄唴瀹癸紝浣嗕繚鐣欐粴鍔ㄤ綅缃細鎷ㄤ竴涓嬪紑鍏充笉璇ヨ寮瑰洖椤堕儴
+    }
+
+    private void commitAndRender() {
+        commit();
         render(true);
     }
 
