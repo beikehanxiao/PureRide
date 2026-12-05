@@ -1,0 +1,20 @@
+# Gradle / 构建产物
+.gradle/
+build/
+app/build/
+out/
+
+# 构建本地环境
+local.properties
+
+# 签名密钥：只在本地保留，不进仓库
+keystore/
+app/keystore/
+*.jks
+*.keystore
+
+# 日志与本地脚本
+logs/
+*.bat
+*.apk
+*.log

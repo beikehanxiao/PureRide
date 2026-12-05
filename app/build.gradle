@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+
+// 签名与 SDK 路径都从本地 local.properties 读取，该文件不进仓库
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+
+android {
+    namespace 'com.pureride'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.pureride"
+        minSdk 26
+        targetSdk 34
+        versionCode 2
+        versionName "1.1"
+    }
+
+    def storeFilePath = localProps.getProperty('PURERIDE_STORE_FILE')
+
+    signingConfigs {
+        release {
+            if (storeFilePath) {
+                storeFile file(storeFilePath)
+                storePassword localProps.getProperty('PURERIDE_STORE_PASSWORD')
+                keyAlias localProps.getProperty('PURERIDE_KEY_ALIAS')
+                keyPassword localProps.getProperty('PURERIDE_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (storeFilePath) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    // Xposed API 以 compileOnly 提供，不打进 APK
+    packagingOptions {
+        resources.excludes += ['META-INF/xposed/**', 'de/**']
+    }
+}
+
+dependencies {
+    compileOnly files('libs/xposed-api.jar')
+}
