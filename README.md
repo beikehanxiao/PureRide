@@ -8,7 +8,7 @@ Xposed / LSPosed 模块，用来精简两电动车 App 的底部栏目、顺手�
 
 - 包名：`com.pureride`
 - 入口：`com.pureride.ModuleMain`
-- 版本：versionCode 6 / versionName 1.5
+- 版本：versionCode 7 / versionName 1.6
 - 最低系统：Android 8.0（minSdk 26），targetSdk 34
 - Xposed API：`xposedminversion 93`
 
