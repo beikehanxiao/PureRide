@@ -69,11 +69,10 @@ Xposed / LSPosed 模块，用来精简两电动车 App 的底部栏目、顺手�
 
 **安全第一**
 - 只改 `View` 的可见性和布局权重，不碰业务方法、不改返回值、不伪造数据
-- 兜底保留：九号的「设备 / 我的」、小牛的「车况 / 我的」在代码里写死不参与隐藏，界面也拦着不让关到零
+- 兜底保留：不写死任何栏目，每个开关真的控制一个栏目；只保证至少留下一个栏目，界面也拦着不让全部关掉
 
 **改完即生效**
-- 配置写在 LSPosed 共享 SharedPreferences（`xposedsharedprefs=true`），改动下一次界面刷新就吃到，不用重启手机
-- 目标应用每次 `onResume` / 布局变化都会重新应用一遍，退出重进不会失效
+- 配置通过广播即时推送到目标应用，目标应用冷启动时也会主动拉取；不再依赖 LSPosed 的跨进程 pref，改完切回去就生效
 
 **多手段兜底**
 - 小牛底栏会自己把条目重新 `setVisibility(VISIBLE)`，所以在 setter 层直接改参数为 `GONE`
@@ -85,6 +84,7 @@ Xposed / LSPosed 模块，用来精简两电动车 App 的底部栏目、顺手�
 - 莫奈取色（Android 12 动态主题），跟随系统深浅色
 - 概览页实时显示 LSPosed 连接状态、框架版本、API、已装/已启用模块数，3 秒轮询一次，在 LSPosed 里开关模块不用重进 App
 - 底部三栏：概览 / 应用 / 设置
+- 拨动开关时就地生效，不重建界面，不跳回顶部、不抖动
 
 **干净**
 - manifest 里只声明了外部存储的读 / 写 / 管理权限，没有网络权限；模块不联网、不统计、不接第三方 SDK
@@ -166,33 +166,9 @@ PURERIDE_KEY_PASSWORD=你的key密码
 
 - 作者主页：https://github.com/beikehanxiao
 - 开源仓库：https://github.com/beikehanxiao/PureRide
+- 更新日志：[CHANGELOG.md](CHANGELOG.md)
 - 酷安：https://www.coolapk.com/u/40130568
 
 ## 许可
 
 仅供学习交流，使用风险自负。修改和分发请保留出处。
-
-## ✨ 特性
-
-- 双应用支持：九号出行 `cn.ninebot.ninebot` + 小牛电动 `com.niu.cloud`
-- 主界面随 LSPosed 连接状态自动变色（激活绿色 / 未激活灰白）
-- 应用页可自由勾选要保留的底部栏目
-- 完全免费、无广告；如果替你省下了时间，欢迎随意打赏
-
-## 📦 作用域
-
-| 应用 | 包名 |
-|---|---|
-| 九号出行 | `cn.ninebot.ninebot` |
-| 小牛电动 | `com.niu.cloud` |
-
-## 🔧 构建
-
-推荐使用 Gradle + Android SDK 打包（会产生标准合规的资源表）：
-
-```bash
-./gradlew assembleRelease
-
-## 许可
-
-仅供学习交流，使用风险自负。
