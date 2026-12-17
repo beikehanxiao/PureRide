@@ -64,10 +64,20 @@ public final class Prefs {
     public static final String KEY_NIU_DIALOG = "niu_dialog";
 
     /** 模块版本，用于激活标记与界面展示。 */
-    public static final String VERSION = "1.7";
+    public static final String VERSION = "v2.1.r3";
+
+    /** module versionCode, keep in sync with build.gradle. */
+    public static final int VERSION_CODE = 13;
 
     /** 模块编译时对应的 Xposed API 版本。 */
     public static final int API_VERSION = 102;
+
+    // Tailg smart (com.tailg.run.intelligence)
+    public static final String KEY_TAILG_ENABLE = "tailg_enable";
+    public static final String KEY_TAILG_TABS = "tailg_tabs";
+    public static final String KEY_TAILG_ADS = "tailg_ads";
+    public static final String KEY_TAILG_DETAIL_TABS = "tailg_detail_tabs";
+
 
     /** 调试：保存失败的异常记下来。 */
     public static volatile String lastError = "";

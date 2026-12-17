@@ -84,6 +84,11 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
         if (lpparam == null || lpparam.packageName == null) {
             return;
         }
+        // Self scope: LSPosed injected this module into PureRide itself -> report framework connected
+        if (com.pureride.core.Prefs.MODULE_PKG.equals(lpparam.packageName)) {
+            installSelfProbe(lpparam.classLoader);
+            return;
+        }
         final AppHooker hooker = HookRegistry.byPackage(lpparam.packageName);
         if (hooker == null) {
             return;
@@ -114,6 +119,30 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
         }
     }
 
+    /**
+     * Self scope: when LSPosed injects this module into PureRide's own process, hook Application.attach
+     * and report "framework connected" back to the UI process (same process, in-memory only).
+     */
+    private static void installSelfProbe(ClassLoader cl) {
+        try {
+            XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Object self = param.thisObject;
+                                if (self instanceof Context) {
+                                    com.pureride.util.ActivationMark.selfLoaded((Context) self);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+            HookUtil.log(LOG_TAG, "self probe hook installed (PureRide in own scope)");
+        } catch (Throwable t) {
+            HookUtil.log(LOG_TAG, "self probe hook failed: " + t);
+        }
+    }
     private static void install(final AppHooker hooker, final ClassLoader cl) {
         final String key = hooker.pkg();
         if (!REGISTERED.add(key)) {
@@ -130,10 +159,17 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
         // 表现为「第一次进有效、退出重进失效」。
         // registerActivityLifecycleCallbacks 在 attach 阶段调用完全安全，
         // 加固应用的业务类即使还没解密，也不影响回调注册。
+        // Tailg: dedicated RadioButton visibility guard
+        if (hooker instanceof com.pureride.hook.TailgHook) {
+            com.pureride.hook.TailgHook.installGuards(cl);
+        }
+
         registerLifecycle(hooker, cl);
 
         // 底栏栏目的可见性守卫：拦住应用自己把已关掉的栏目重新显示出来
-        TabSlim.installVisibilityGuard(cl, hooker.app(), hooker.tag());
+        if (!(hooker instanceof com.pureride.hook.TailgHook)) {
+            TabSlim.installVisibilityGuard(cl, hooker.app(), hooker.tag());
+        }
 
         // 配置通道：本地缓存 + 模块推送 + 启动拉取
         ConfigBridge.setListener(new ConfigBridge.Listener() {
@@ -165,9 +201,11 @@ public class ModuleMain implements IXposedHookZygoteInit, IXposedHookLoadPackage
         }
 
         HookUtil.log(hooker.tag(), "install done, pkg=" + hooker.pkg());
-        // 写激活标记：hook 真正跑起来才写，UI 据此判断 LSPosed 是否已生效
-        com.pureride.util.ActivationMark.touch(hooker.pkg());
-        com.pureride.util.ActivationMark.writeSnapshot(hooker.pkg());
+        // module-side activation mark: report back to the module app after hooks are really installed (explicit broadcast, no root, no file)
+        try {
+            com.pureride.util.ActivationMark.touch(sApp, hooker.pkg());
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void registerLifecycle(final AppHooker hooker, final ClassLoader cl) {

@@ -1,205 +1,109 @@
 package com.pureride.util;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
+import android.content.Context;
+import android.content.Intent;
+
+import com.pureride.core.Prefs;
 
 /**
- * 激活标记。
+ * 激活标记发送端（模块侧判定，纯模块自己汇报，不用 root）。
  *
- * 被 hook 的应用进程在 hook 安装成功后写入一个时间戳文件，
- * PureRide 界面读取该文件判断 LSPosed 是否真的生效。
+ * 三种广播，全部发给模块自己的包（com.pureride），由 HookReportReceiver 在模块进程里收下：
  *
- * 为什么不直接读 LSPosed 的配置库：/data/adb/lspd/config/*.db 属主 root、权限 600，
- * 普通应用读不到；而模块自己的 UI 进程又不在 hook 作用域内，加载不到 Xposed 类。
- * 「hook 写过标记」是唯一既真实又可观测的信号。
+ *   ACTION_ACTIVATED  被 hook 的目标应用（小牛电动 / 九号出行）hook 装好后报「已激活」
+ *   ACTION_REPORT     目标应用每命中一次精简（隐藏栏目 / 拦广告 / 关弹窗…）报一条记录
+ *   ACTION_SELF       模块被 LSPosed 注入到 PureRide 自身进程时报一声（自身作用域判定）
+ *
+ * 为什么不用文件：/sdcard/Download 是共享存储，目标应用写出来的文件模块要读还得申请
+ * 「所有文件访问」；/data/adb 下的 LSPosed 配置库普通应用读不到，读它得 root。
+ * 显式广播两条都不需要：接收方导出、发送方带 FLAG_INCLUDE_STOPPED_PACKAGES。
+ *
+ * 本类不调用 su，也不读写 /sdcard 或 /data/adb。
  */
 public final class ActivationMark {
 
-    /**
-     * 标记路径。
-     *
-     * 不能放在 /sdcard/Android/data/com.pureride/files/ 下：
-     * 该目录属主是模块自己的 UID，被 hook 的应用（不同 UID）写进去后
-     * 文件属主会变成那个应用的 UID、权限 660，模块再读就会失败。
-     * 改放 /sdcard 根目录下的公共文件，任何应用都能读写。
-     */
-    /**
-     * 标记目录。
-     *
-     * 不能写单一文件：/sdcard 属于分区存储，模块与被 hook 的应用 UID 不同，
-     * 互写会因属主/权限失败。改成「每个进程写自己的文件」，
-     * 文件名带包名，模块 UI 只读目录列表判断「有没有任何应用成功激活过」。
-     * 目录用 /sdcard/Android/data/<模块包>/files/，模块自身有权创建与读取。
-     */
-    /**
-     * 标记目录。
-     *
-     * 必须选「模块和被 hook 的应用都能读写」的位置：
-     *  - /sdcard/Android/data/<模块包>/files 属主是模块 UID，别的应用写不进去；
-     *  - /data/local/tmp 权限 0711，非 shell 写不进去；
-     *  - /sdcard/Download 是共享存储，任何应用可建文件。
-     * 因此统一放 Download 下的专用子目录。
-     */
-    public static final String DIR = "/sdcard/Download/PureRide";
+    public static final String ACTION_ACTIVATED = "com.pureride.ACTIVATED";
+    public static final String ACTION_REPORT = "com.pureride.REPORT";
+    public static final String ACTION_SELF = "com.pureride.SELF";
+
+    public static final String EXTRA_PKG = "pkg";
+    public static final String EXTRA_VER = "ver";
+    public static final String EXTRA_CODE = "code";
+    public static final String EXTRA_TAG = "tag";
+    public static final String EXTRA_KIND = "kind";
+    public static final String EXTRA_DESC = "desc";
+    public static final String EXTRA_AT = "at";
+
+    /** 目标进程里的 Application 对象（attach 阶段 getApplicationContext 可能为 null，直接用传进来的）。 */
+    private static volatile Context sCtx;
+    /** 当前进程对应的作用域包名。 */
+    private static volatile String sPkg;
 
     private ActivationMark() {
     }
 
-    /** 由被 hook 的进程调用，记录一次成功激活。 */
-    public static void touch(String pkg) {
-        OutputStreamWriter w = null;
+    /**
+     * 由被 hook 的目标应用在 hook 安装成功后调用：报一次「已激活」。
+     * 同时记住 Context / 包名，供之后 {@link #report(String, String, String)} 复用。
+     */
+    public static void touch(Context ctx, String pkg) {
+        if (ctx == null || pkg == null) {
+            return;
+        }
+        sCtx = ctx;
+        sPkg = pkg;
         try {
-            File dir = new File(DIR);
-            if (!dir.exists()) {
-                dir.mkdirs();
-            }
-            File f = new File(dir, "act_" + pkg.replace('.', '_') + ".ts");
-            w = new OutputStreamWriter(new FileOutputStream(f), "UTF-8");
-            w.write(pkg);
-            w.write("\n");
-            w.write(String.valueOf(System.currentTimeMillis()));
-            w.write("\n");
-            w.write("m=" + com.pureride.core.Prefs.VERSION);
-            w.flush();
-            w.close();
-            w = null;
-            makeReadable(f);
+            Intent i = new Intent(ACTION_ACTIVATED);
+            i.setPackage(Prefs.MODULE_PKG);
+            i.putExtra(EXTRA_PKG, pkg);
+            i.putExtra(EXTRA_VER, Prefs.VERSION);
+            i.putExtra(EXTRA_CODE, Prefs.VERSION_CODE);
+            i.putExtra(EXTRA_AT, System.currentTimeMillis());
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            ctx.sendBroadcast(i);
         } catch (Throwable ignored) {
-        } finally {
-            try {
-                if (w != null) {
-                    w.close();
-                }
-            } catch (Throwable ignored) {
-            }
         }
     }
 
-    /** 是否曾经成功激活，返回最近激活的应用包名。 */
-    public static String read() {
+    /** 由被 hook 的目标应用调用：报一条精简命中记录，供模块的「日志」页展示。 */
+    public static void report(String tag, String kind, String desc) {
+        Context ctx = sCtx;
+        String pkg = sPkg;
+        if (ctx == null || pkg == null) {
+            return;
+        }
         try {
-            File dir = new File(DIR);
-            File[] list = dir.listFiles();
-            if (list == null) {
-                return null;
-            }
-            long best = 0;
-            String bestPkg = null;
-            for (File f : list) {
-                String n = f.getName();
-                if (!n.startsWith("act_") || !n.endsWith(".ts")) {
-                    continue;
-                }
-                if (f.lastModified() > best) {
-                    best = f.lastModified();
-                    bestPkg = n.substring(4, n.length() - 3).replace('_', '.');
-                }
-            }
-            return bestPkg;
-        } catch (Throwable t) {
-            return null;
+            Intent i = new Intent(ACTION_REPORT);
+            i.setPackage(Prefs.MODULE_PKG);
+            i.putExtra(EXTRA_PKG, pkg);
+            i.putExtra(EXTRA_TAG, tag == null ? "" : tag);
+            i.putExtra(EXTRA_KIND, kind == null ? "" : kind);
+            i.putExtra(EXTRA_DESC, desc == null ? "" : desc);
+            i.putExtra(EXTRA_AT, System.currentTimeMillis());
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            ctx.sendBroadcast(i);
+        } catch (Throwable ignored) {
         }
     }
 
     /**
-     * 写 LSPosed 状态快照，供 UI 无需 root 也能读到版本号等信息。
-     * 路径 /data/local/tmp 对 shell 组可读，被 hook 的应用进程通常可写。
+     * 自身作用域：LSPosed 把模块注入 PureRide 自己的进程后，由 ModuleMain 在
+     * Application.attach 之后调用，给同进程的界面层报一声「框架已注入」。
+     * 只用于当前进程的即时判定，不落盘。
      */
-    public static void writeSnapshot(String pkg) {
-        java.io.FileOutputStream fos = null;
-        try {
-            java.io.File dir = new java.io.File(DIR);
-            if (!dir.exists()) {
-                dir.mkdirs();
-            }
-            java.io.File f = new java.io.File(dir, "lsposed.txt");
-            StringBuilder sb = new StringBuilder();
-            sb.append("active=1\n");
-            sb.append("activated_by=").append(pkg).append('\n');
-            sb.append("at=").append(System.currentTimeMillis()).append('\n');
-            // LSPosed 版本：从 module.prop 读
-            String[] prop = readProp(
-                    "/data/adb/modules/zygisk_lsposed/module.prop");
-            if (prop != null) {
-                sb.append("lsposed_version=").append(prop[0]).append('\n');
-                sb.append("lsposed_version_code=").append(prop[1]).append('\n');
-            }
-            sb.append("api_version=").append(com.pureride.core.Prefs.API_VERSION).append('\n');
-            fos = new java.io.FileOutputStream(f);
-            fos.write(sb.toString().getBytes("UTF-8"));
-            fos.flush();
-            fos.close();
-            fos = null;
-            makeReadable(f);
-        } catch (Throwable ignored) {
-        } finally {
-            try {
-                if (fos != null) {
-                    fos.close();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    /**
-     * 让其他应用也能读该文件。
-     *
-     * 被 hook 的应用与 PureRide 的 UID 不同，写出来的文件默认 660，
-     * 对方读不到；这里尝试 chmod 444（有 root 时直接成功，
-     * 没有 root 时退化为 setReadable 尽力而为）。
-     */
-    private static void makeReadable(java.io.File f) {
-        try {
-            f.setReadable(true, false);
-        } catch (Throwable ignored) {
+    public static void selfLoaded(Context ctx) {
+        if (ctx == null) {
+            return;
         }
         try {
-            Runtime.getRuntime().exec(new String[]{
-                    "su", "-c", "chmod 444 " + f.getAbsolutePath()}).waitFor();
+            Intent i = new Intent(ACTION_SELF);
+            i.setPackage(Prefs.MODULE_PKG);
+            i.putExtra(EXTRA_VER, Prefs.VERSION);
+            i.putExtra(EXTRA_CODE, Prefs.VERSION_CODE);
+            i.putExtra(EXTRA_AT, System.currentTimeMillis());
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            ctx.sendBroadcast(i);
         } catch (Throwable ignored) {
         }
-    }
-
-    /** 读 module.prop 的 version / versionCode。 */
-    private static String[] readProp(String path) {
-        java.io.BufferedReader r = null;
-        try {
-            r = new java.io.BufferedReader(new java.io.InputStreamReader(
-                    new java.io.FileInputStream(path), "UTF-8"));
-            String ver = null, code = null;
-            String line;
-            while ((line = r.readLine()) != null) {
-                int i = line.indexOf('=');
-                if (i <= 0) {
-                    continue;
-                }
-                String k = line.substring(0, i).trim();
-                String v = line.substring(i + 1).trim();
-                if ("version".equals(k)) {
-                    ver = v;
-                } else if ("versionCode".equals(k)) {
-                    code = v;
-                }
-            }
-            if (ver != null) {
-                return new String[]{ver, code == null ? "0" : code};
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            try {
-                if (r != null) {
-                    r.close();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    /** 是否已激活（任意作用域内应用成功加载过模块）。 */
-    public static boolean isActivated() {
-        return read() != null;
     }
 }

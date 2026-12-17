@@ -1,5 +1,47 @@
 # 更新日志
 
+## v2.1.r3（versionCode 13）
+
+### 界面精简
+
+- 主页移除「支持的应用」整块区域（应用管理统一走底部「应用」tab）。
+- 主页 Hero 卡移除 `LSPosed / 生效应用 / 最近激活` 三格统计，只保留状态文案与状态胶囊。
+- 应用详情页移除「关于『生效』」说明卡片。
+- 版本号 `v2.1.r3`。
+
+## v2.1.r1（versionCode 11）
+
+### 新增：台铃智能（`com.tailg.run.intelligence`）适配
+
+- `TailgHook` 并入统一框架：6 个底栏栏位 `rb_control` 爱车 / `rb_control_un` 爱车(未连车) / `rb_service` 服务 / `rb_mine` 我的 / `rb_shop` 商城 / `rb_circle` 圈子，默认保留爱车、爱车(未连车)、我的。
+- `tailg_ads` 跳过开屏广告（隐藏 `iv_logo/bottom/tv_jump` 并点 `tv_jump` 跳过倒计时），默认开。
+- `tailg_detail_tabs` 精简车辆详情页标签只留「基本信息」，默认关。
+- 台铃使用自己的底栏可见性守卫（只拦 RadioButton，并兜底保留 `rb_control`），不安装通用 TabSlim 守卫。
+- 配置键 `tailg_enable / tailg_tabs / tailg_ads / tailg_detail_tabs` 走统一 Prefs：落盘 + 广播推送 + 启动拉取，不再使用独立版的 `/sdcard` 配置与 root 激活标记。
+- 日志页筛选新增「台铃智能」，命中类型新增「详情」（`detail-tab`）。
+
+## v2.1（versionCode 10）
+
+### 新增：自身作用域判定，打开 PureRide 即知 LSPosed 是否接入
+
+- LSPosed 作用域勾选 PureRide 自身后，界面进程被注入，`SelfProbe` 直接读取 Xposed 桥接判定「LSPosed 已接入」，不必先打开小牛 / 九号 / 台铃。
+- 兜底：`ModuleMain.installSelfProbe()` 在自身进程 hook `Application.attach` 后发送 `com.pureride.SELF` 广播，同进程 `HookReportReceiver` 收到后置位；只对当前进程有效，不落盘。
+- manifest `xposedscope` 加入 `com.pureride` 自身，`HookReportReceiver` 的 intent-filter 加入 `com.pureride.SELF`。
+
+## v2.0（versionCode 9）
+
+### MIUIX 界面 + 模块本体合为一个 APK
+
+- 由界面空壳升级为完整模块：包名改回 `com.pureride`，可直接覆盖升级 1.7，配置沿用 `pureride_prefs`。
+- 界面：MIUIX 风格四个 tab（主页 / 应用 / 日志 / 设置）+ 应用详情页；纯系统控件自绘，零 AndroidX 依赖，亮 / 暗双主题。
+- 模块逻辑全部接入：小牛 / 九号 Hook、`ConfigBridge` 三通道配置推送、`PrefsGate`、栏目可见性守卫。
+- **判定改为纯模块侧、不用 root**：删除 `su` / `lspctl` / `su chmod` / 文件标记；目标应用注入成功后通过 `com.pureride.ACTIVATED` 广播回报，每次精简命中通过 `com.pureride.REPORT` 回报，模块存入私有存储 `HookStatus`。
+- 日志页接入真实回报记录（最近 300 条，可按应用筛选）；应用卡片与详情页显示真实的已生效 / 待激活 / 需重新激活状态。
+- 开关改动即时写入 Prefs 并广播推送给目标应用；首次运行自动载入并推送默认配置。
+- manifest 不再声明存储权限；APK 不包含 Xposed 占位类。
+
+# 更新日志
+
 ## 1.7（versionCode 8）
 
 ### 修复：拨开关时的轻微抖动

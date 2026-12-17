@@ -130,8 +130,32 @@ public final class AppDefs {
             0xFF16B98A
     );
 
-    /** 界面展示顺序：小牛在上，九号在下。 */
-    public static final List<AppDef> APPS = Arrays.asList(NIU, NINEBOT);
+    // ---------------------------------------------------------------- 台铃智能
+
+    public static final AppDef TAILG = new AppDef(
+            "com.tailg.run.intelligence",
+            "台铃智能",
+            Prefs.KEY_TAILG_ENABLE,
+            Prefs.KEY_TAILG_TABS,
+            Arrays.asList(
+                    new TabDef("rb_control", "爱车", true),
+                    new TabDef("rb_control_un", "爱车(未连车)", true),
+                    new TabDef("rb_service", "服务", false),
+                    new TabDef("rb_mine", "我的", true),
+                    new TabDef("rb_shop", "商城", false),
+                    new TabDef("rb_circle", "圈子", false)
+            ),
+            Arrays.asList(
+                    new FeatureDef(Prefs.KEY_TAILG_ADS,
+                            "跳过开屏广告", "开屏页 3 秒广告倒计时直接跳过", true),
+                    new FeatureDef(Prefs.KEY_TAILG_DETAIL_TABS,
+                            "精简车辆详情页标签", "车辆详情页只保留「基本信息」", false)
+            ),
+            0xFFE8502E
+    );
+
+    /** 界面展示顺序：小牛在上，九号在下，台铃最后。 */
+    public static final List<AppDef> APPS = Arrays.asList(NIU, NINEBOT, TAILG);
 
     public static AppDef byPackage(String pkg) {
         for (AppDef a : APPS) {

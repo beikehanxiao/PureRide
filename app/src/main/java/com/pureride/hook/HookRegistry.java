@@ -19,6 +19,7 @@ public final class HookRegistry {
     static {
         HOOKERS.add(new NinebotHook());
         HOOKERS.add(new NiuHook());
+        HOOKERS.add(new TailgHook());
     }
 
     public static AppHooker byPackage(String pkg) {

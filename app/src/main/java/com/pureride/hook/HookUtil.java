@@ -126,6 +126,11 @@ public final class HookUtil {
             com.pureride.core.Prefs.appendReport(tag, kind, desc);
         } catch (Throwable ignored) {
         }
+        // module-side report: send this hit back to the module app (explicit broadcast, no root)
+        try {
+            com.pureride.util.ActivationMark.report(tag, kind, desc);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 当前 Activity 的 decorView。 */
